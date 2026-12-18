@@ -101,6 +101,147 @@ export function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export function localTodayISO(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function currentMonthISO(): string {
   return new Date().toISOString().slice(0, 7);
 }
+
+export function compareAlphabeticalPtBR(a?: string | null, b?: string | null): number {
+  return String(a || '').trim().localeCompare(String(b || '').trim(), 'pt-BR', {
+    sensitivity: 'base',
+    numeric: true,
+  });
+}
+
+export function sortByNameAlphabetical<T extends { name?: string | null }>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => compareAlphabeticalPtBR(a.name, b.name));
+}
+
+export function sortCategoriesAlphabetical<
+  S extends { name?: string | null },
+  T extends { name?: string | null; subcategories?: S[] }
+>(items: readonly T[]): T[] {
+  return sortByNameAlphabetical(items).map((cat) =>
+    cat.subcategories
+      ? {
+          ...cat,
+          subcategories: sortByNameAlphabetical(cat.subcategories),
+        }
+      : { ...cat }
+  );
+}
+
+export function upsertCategorySorted<
+  S extends { id: number; name?: string | null },
+  T extends { id: number; name?: string | null; subcategories?: S[] }
+>(items: readonly T[], category: T): T[] {
+  const exists = items.some((c) => c.id === category.id);
+  const next = exists
+    ? items.map((c) => (c.id === category.id ? { ...c, ...category } : c))
+    : [...items, category];
+  return sortCategoriesAlphabetical(next);
+}
+
+export function upsertSubcategorySorted<
+  S extends { id: number; name?: string | null },
+  T extends { id: number; name?: string | null; subcategories?: S[] }
+>(items: readonly T[], categoryId: number, subcategory: S): T[] {
+  const next = items.map((cat) => {
+    if (cat.id !== categoryId) return cat;
+    const currentSubs = cat.subcategories || [];
+    const exists = currentSubs.some((s) => s.id === subcategory.id);
+    const updatedSubs = exists
+      ? currentSubs.map((s) => (s.id === subcategory.id ? { ...s, ...subcategory } : s))
+      : [...currentSubs, subcategory];
+    return {
+      ...cat,
+      subcategories: updatedSubs,
+    };
+  });
+  return sortCategoriesAlphabetical(next);
+}
+
+export type LaunchDueStatusCode = 'settled' | 'overdue' | 'due_today' | 'due_soon' | 'upcoming';
+
+export interface LaunchDueStatusResult {
+  code: LaunchDueStatusCode;
+  label: string;
+  daysDiff: number;
+}
+
+export function classifyLaunchDueStatus(input: {
+  isSettled?: boolean;
+  dueDate?: string | null;
+  today?: string | null;
+}): LaunchDueStatusResult {
+  if (input.isSettled) {
+    return {
+      code: 'settled',
+      label: 'Liquidado',
+      daysDiff: 0,
+    };
+  }
+
+  const refToday =
+    input.today && /^\d{4}-\d{2}-\d{2}$/.test(input.today) ? input.today : localTodayISO();
+  const dueIso = /^\d{4}-\d{2}-\d{2}/.test(String(input.dueDate || ''))
+    ? String(input.dueDate).slice(0, 10)
+    : refToday;
+
+  const [ry, rm, rd] = refToday.split('-').map(Number);
+  const [dy, dm, dd] = dueIso.split('-').map(Number);
+  const daysDiff = Math.round((Date.UTC(dy, dm - 1, dd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
+
+  if (daysDiff < 0) {
+    const overdueDays = Math.abs(daysDiff);
+    return {
+      code: 'overdue',
+      label: `Vencido há ${overdueDays} ${overdueDays === 1 ? 'dia' : 'dias'}`,
+      daysDiff,
+    };
+  }
+
+  if (daysDiff === 0) {
+    return {
+      code: 'due_today',
+      label: 'Vence hoje',
+      daysDiff: 0,
+    };
+  }
+
+  if (daysDiff <= 5) {
+    return {
+      code: 'due_soon',
+      label: `A vencer em ${daysDiff} ${daysDiff === 1 ? 'dia' : 'dias'}`,
+      daysDiff,
+    };
+  }
+
+  return {
+    code: 'upcoming',
+    label: 'A vencer',
+    daysDiff,
+  };
+}
+
+export function isDateWithinPeriod(
+  isoDate: string | null | undefined,
+  startDate?: string,
+  endDate?: string
+): boolean {
+  const cleanStart = (startDate || '').trim().slice(0, 10);
+  const cleanEnd = (endDate || '').trim().slice(0, 10);
+  if (!cleanStart && !cleanEnd) return true;
+  const cleanTarget = String(isoDate || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanTarget)) return false;
+  if (cleanStart && cleanTarget < cleanStart) return false;
+  if (cleanEnd && cleanTarget > cleanEnd) return false;
+  return true;
+}
+
+
+

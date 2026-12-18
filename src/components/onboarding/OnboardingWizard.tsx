@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, CreditCard, Landmark, PieChart, Sparkles, Target } from 'lucide-react';
-import { apiFetch, parseCurrencyToCents, todayISO } from '../../lib/api.ts';
+import { apiFetch, parseCurrencyToCents, sortCategoriesAlphabetical, todayISO } from '../../lib/api.ts';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { Button, Card, KendyLogo, inputCls, labelCls } from '../ui/Primitives.tsx';
 
@@ -36,7 +36,7 @@ export function OnboardingWizard({ onFinished }: { onFinished: () => void }) {
   useEffect(() => {
     void apiFetch<Array<{ id: number; name: string; brandColor: string }>>('/api/institutions').then(setInstitutions);
     void apiFetch<Array<{ id: number; name: string; type: string }>>('/api/categories').then((cats) => {
-      const exp = cats.filter((c) => c.type === 'expense');
+      const exp = sortCategoriesAlphabetical(cats.filter((c) => c.type === 'expense'));
       setCategories(exp);
       if (exp[0]) setBudgetCatId(String(exp[0].id));
     });

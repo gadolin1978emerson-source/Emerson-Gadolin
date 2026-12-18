@@ -27,8 +27,11 @@ import {
 } from '../../db/schema.ts';
 import { authenticateToken, requireAdmin, requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import {
+  buildHomeScreenReminders,
+  compareAlphabeticalPtBR,
   computeAccountBalances,
   computeOpenPayablesAndReceivablesSummary,
+  computeOverdueHubPaymentsSummary,
   computePercentageDelta,
   computePeriodTotals,
 } from '../financeRules.ts';
@@ -136,6 +139,7 @@ analyticsSystemRouter.get('/dashboard', requireAuth, async (req: AuthRequest, re
       userLiabilities,
       userCards,
       userInvoices,
+      userSettingsRows,
     ] = await Promise.all([
       db.select().from(accounts).where(and(eq(accounts.userId, userId), eq(accounts.isArchived, false))),
       db.select().from(transactions).where(eq(transactions.userId, userId)),
@@ -147,7 +151,12 @@ analyticsSystemRouter.get('/dashboard', requireAuth, async (req: AuthRequest, re
       db.select().from(liabilities).where(eq(liabilities.userId, userId)),
       db.select().from(creditCards).where(eq(creditCards.userId, userId)),
       db.select().from(creditCardInvoices).where(eq(creditCardInvoices.userId, userId)),
+      db.select().from(financialSettings).where(eq(financialSettings.userId, userId)).limit(1),
     ]);
+
+    const payablesCurrentMonthOnly = userSettingsRows[0]?.payablesCurrentMonthOnly ?? true;
+    const receivablesCurrentMonthOnly = userSettingsRows[0]?.receivablesCurrentMonthOnly ?? true;
+    const currentMonthYYYYMM = new Date().toISOString().slice(0, 7);
 
     const instMap = new Map(institutions.map((i) => [i.id, i]));
     const catMap = new Map(userCats.map((c) => [c.id, c]));
@@ -197,6 +206,7 @@ analyticsSystemRouter.get('/dashboard', requireAuth, async (req: AuthRequest, re
       invoices: userInvoices,
       periodStart: start,
       periodEnd: end,
+      currentMonth: currentMonthYYYYMM,
     });
 
     // Keep mathematical identity: Saldo Atual + Contas a Receber - Contas a Pagar = Saldo Projetado
@@ -254,10 +264,21 @@ analyticsSystemRouter.get('/dashboard', requireAuth, async (req: AuthRequest, re
       });
     }
 
-    // Upcoming due items
-    const todayStr = now.toISOString().slice(0, 10);
-    const tomorrowStr = new Date(now.getTime() + 86400000).toISOString().slice(0, 10);
-    const next7Str = new Date(now.getTime() + 7 * 86400000).toISOString().slice(0, 10);
+    // Upcoming due items & home screen reminders (always referenced on updated current date)
+    const rawToday = typeof req.query.today === 'string' ? req.query.today.trim() : '';
+    const todayStr = /^\d{4}-\d{2}-\d{2}$/.test(rawToday) ? rawToday : now.toISOString().slice(0, 10);
+    const [ty, tm, td] = todayStr.split('-').map(Number);
+    const baseTodayUtc = new Date(Date.UTC(ty, tm - 1, td));
+    const tomorrowStr = new Date(baseTodayUtc.getTime() + 86400000).toISOString().slice(0, 10);
+    const next7Str = new Date(baseTodayUtc.getTime() + 7 * 86400000).toISOString().slice(0, 10);
+
+    const reminders = buildHomeScreenReminders({
+      today: todayStr,
+      payables: userPayables,
+      expenseTransactions: allTxs,
+      cards: userCards,
+      invoices: userInvoices,
+    });
 
     const upcomingItems = [
       ...pendingPayables
@@ -340,14 +361,30 @@ analyticsSystemRouter.get('/dashboard', requireAuth, async (req: AuthRequest, re
         incomeDeltaPercent: computePercentageDelta(periodTotals.incomeSettledCents, prevTotals.incomeSettledCents),
         totalExpenseCents: periodTotals.expenseSettledCents,
         expenseDeltaPercent: computePercentageDelta(periodTotals.expenseSettledCents, prevTotals.expenseSettledCents),
-        accountsPayableCents: openSummary.accountsPayableCents,
+        accountsPayableCents: payablesCurrentMonthOnly
+          ? openSummary.currentMonthPayablesCents
+          : openSummary.accountsPayableCents,
         accountsPayablePeriodCents: openSummary.accountsPayablePeriodCents,
-        accountsPayableCount: openSummary.accountsPayableCount,
-        accountsReceivableCents: openSummary.accountsReceivableCents,
+        accountsPayableAllMonthsCents: openSummary.accountsPayableCents,
+        accountsPayableCount: payablesCurrentMonthOnly
+          ? openSummary.currentMonthPayablesCount
+          : openSummary.accountsPayableCount,
+        payablesCurrentMonthOnly,
+        accountsReceivableCents: receivablesCurrentMonthOnly
+          ? openSummary.currentMonthReceivablesCents
+          : openSummary.accountsReceivableCents,
         accountsReceivablePeriodCents: openSummary.accountsReceivablePeriodCents,
-        accountsReceivableCount: openSummary.accountsReceivableCount,
-        payablesBreakdown: openSummary.payablesBreakdown,
-        receivablesBreakdown: openSummary.receivablesBreakdown,
+        accountsReceivableAllMonthsCents: openSummary.accountsReceivableCents,
+        accountsReceivableCount: receivablesCurrentMonthOnly
+          ? openSummary.currentMonthReceivablesCount
+          : openSummary.accountsReceivableCount,
+        receivablesCurrentMonthOnly,
+        payablesBreakdown: payablesCurrentMonthOnly
+          ? openSummary.currentMonthPayablesBreakdown
+          : openSummary.payablesBreakdown,
+        receivablesBreakdown: receivablesCurrentMonthOnly
+          ? openSummary.currentMonthReceivablesBreakdown
+          : openSummary.receivablesBreakdown,
       },
       accountCards,
       charts: {
@@ -361,6 +398,11 @@ analyticsSystemRouter.get('/dashboard', requireAuth, async (req: AuthRequest, re
         receivableTotalCents: upcomingReceivableTotalCents,
         netCents: upcomingReceivableTotalCents - upcomingPayableTotalCents,
       },
+      reminders,
+      overdueHubPayments: computeOverdueHubPaymentsSummary({
+        transactions: allTxs,
+        accounts: userAccounts,
+      }),
       hasDemoData: userAccounts.some((a) => a.isDemoData) || allTxs.some((t) => t.isDemoData),
     });
   } catch (error) {
@@ -486,8 +528,12 @@ analyticsSystemRouter.get('/reports/dre', requireAuth, async (req: AuthRequest, 
       entry.totalCents += tx.amountCents;
     }
 
-    const incomeRows = Array.from(rowsByCategory.values()).filter((r) => r.type === 'income');
-    const expenseRows = Array.from(rowsByCategory.values()).filter((r) => r.type === 'expense');
+    const incomeRows = Array.from(rowsByCategory.values())
+      .filter((r) => r.type === 'income')
+      .sort((a, b) => compareAlphabeticalPtBR(a.categoryName, b.categoryName));
+    const expenseRows = Array.from(rowsByCategory.values())
+      .filter((r) => r.type === 'expense')
+      .sort((a, b) => compareAlphabeticalPtBR(a.categoryName, b.categoryName));
 
     const monthlyIncome = Array(12).fill(0);
     const monthlyExpense = Array(12).fill(0);
@@ -668,6 +714,8 @@ analyticsSystemRouter.patch('/settings', requireAuth, async (req: AuthRequest, r
     }
     if (req.body?.browserNotifications !== undefined) updates.browserNotifications = Boolean(req.body.browserNotifications);
     if (req.body?.autoCloseInvoices !== undefined) updates.autoCloseInvoices = Boolean(req.body.autoCloseInvoices);
+    if (req.body?.payablesCurrentMonthOnly !== undefined) updates.payablesCurrentMonthOnly = Boolean(req.body.payablesCurrentMonthOnly);
+    if (req.body?.receivablesCurrentMonthOnly !== undefined) updates.receivablesCurrentMonthOnly = Boolean(req.body.receivablesCurrentMonthOnly);
     if (req.body?.fiscalStartDay !== undefined) updates.fiscalStartDay = Number(req.body.fiscalStartDay);
 
     const [updated] = await db

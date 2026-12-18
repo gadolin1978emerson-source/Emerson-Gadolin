@@ -1,6 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { Archive, Download, Edit2, FileText, Plus, Printer, Trash2 } from 'lucide-react';
-import { apiFetch, centsToInputString, formatBRL, formatDateBR, parseCurrencyToCents, todayISO } from '../../lib/api.ts';
+import {
+  apiFetch,
+  centsToInputString,
+  formatBRL,
+  formatDateBR,
+  parseCurrencyToCents,
+  sortByNameAlphabetical,
+  sortCategoriesAlphabetical,
+  todayISO,
+} from '../../lib/api.ts';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { BankBadge, Button, Card, ConfirmDialog, Modal, inputCls, labelCls } from '../ui/Primitives.tsx';
 
@@ -47,11 +56,12 @@ export function AccountsView({ initialTab = 'accounts' }: { initialTab?: 'accoun
       apiFetch<Array<{ id: number; name: string; shortName: string; category: string; brandColor: string }>>('/api/institutions'),
       apiFetch<Array<{ id: number; name: string }>>('/api/categories'),
     ]);
-    setAccounts(accs);
+    const sortedAccs = sortByNameAlphabetical(accs as Array<{ name?: string | null } & Record<string, unknown>>);
+    setAccounts(sortedAccs);
     setInstitutions(insts);
-    setCategories(cats);
-    if (!selectedAccountId && accs[0]) {
-      setSelectedAccountId(String(accs[0].id));
+    setCategories(sortCategoriesAlphabetical(cats));
+    if (!selectedAccountId && sortedAccs[0]) {
+      setSelectedAccountId(String(sortedAccs[0].id));
     }
   };
 

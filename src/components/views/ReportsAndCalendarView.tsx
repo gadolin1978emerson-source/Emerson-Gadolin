@@ -175,80 +175,122 @@ export function ReportsAndCalendarView({
           </div>
 
           <Card className="overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-display font-semibold text-[#142B35] dark:text-white">
                 Demonstrativo de Resultados Financeiros Pessoais — {year}
               </h2>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500 no-print">
+                Meses e categorias fixos durante a rolagem
+              </span>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
+            <div className="overflow-auto max-h-[68vh] print:max-h-none print:overflow-visible relative">
+              <table className="w-full min-w-max border-separate border-spacing-0 text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500">
-                    <th className="px-4 py-3 font-medium sticky left-0 bg-white dark:bg-[#19262E]">Categoria</th>
+                  <tr className="text-left text-slate-600 dark:text-slate-300">
+                    <th className="px-4 py-3 font-semibold sticky top-0 left-0 z-30 min-w-[220px] sm:min-w-[260px] bg-slate-50 dark:bg-[#142028] border-b border-r border-slate-200 dark:border-slate-800 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)]">
+                      Categoria
+                    </th>
                     {MONTHS_SHORT.map((m) => (
-                      <th key={m} className="px-3 py-3 font-medium text-right">
+                      <th
+                        key={m}
+                        className="px-3 py-3 font-medium text-right whitespace-nowrap min-w-[104px] sticky top-0 z-20 bg-slate-50 dark:bg-[#142028] border-b border-slate-200 dark:border-slate-800"
+                      >
                         {m}
                       </th>
                     ))}
-                    <th className="px-4 py-3 font-semibold text-right">Total</th>
+                    <th className="px-4 py-3 font-semibold text-right whitespace-nowrap min-w-[120px] sticky top-0 z-20 bg-slate-50 dark:bg-[#142028] border-b border-l border-slate-200 dark:border-slate-800 text-[#142B35] dark:text-[#D6B45B]">
+                      Total
+                    </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  <tr className="bg-emerald-50/50 dark:bg-emerald-950/20 font-semibold text-emerald-700 dark:text-emerald-400">
-                    <td className="px-4 py-2.5">(+) RECEITAS OPERACIONAIS</td>
+                <tbody>
+                  <tr className="font-semibold text-emerald-700 dark:text-emerald-400">
+                    <td className="px-4 py-2.5 sticky left-0 z-10 bg-emerald-50 dark:bg-[#122B24] border-b border-r border-emerald-200/80 dark:border-emerald-900/60 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] whitespace-nowrap">
+                      (+) RECEITAS OPERACIONAIS
+                    </td>
                     {dre.monthlyIncome.map((val, i) => (
-                      <td key={i} className="px-3 py-2.5 text-right font-mono-tabular">
+                      <td
+                        key={i}
+                        className="px-3 py-2.5 text-right font-mono-tabular whitespace-nowrap bg-emerald-50/60 dark:bg-[#122B24]/60 border-b border-emerald-100 dark:border-emerald-900/40"
+                      >
                         {formatBRL(val)}
                       </td>
                     ))}
-                    <td className="px-4 py-2.5 text-right font-mono-tabular">{formatBRL(dre.totalIncomeCents)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono-tabular whitespace-nowrap bg-emerald-50/60 dark:bg-[#122B24]/60 border-b border-l border-emerald-100 dark:border-emerald-900/40">
+                      {formatBRL(dre.totalIncomeCents)}
+                    </td>
                   </tr>
                   {dre.incomeRows.map((r) => (
-                    <tr key={`inc_${r.categoryName}`}>
-                      <td className="px-4 py-2 pl-7 text-slate-700 dark:text-slate-300">{r.categoryName}</td>
+                    <tr key={`inc_${r.categoryName}`} className="group hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-4 py-2 pl-7 text-slate-700 dark:text-slate-300 sticky left-0 z-10 bg-white dark:bg-[#19262E] group-hover:bg-slate-50 dark:group-hover:bg-[#1E2E38] border-b border-r border-slate-100 dark:border-slate-800 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)]">
+                        {r.categoryName}
+                      </td>
                       {r.months.map((m, i) => (
-                        <td key={i} className="px-3 py-2 text-right font-mono-tabular text-slate-500">
+                        <td
+                          key={i}
+                          className="px-3 py-2 text-right font-mono-tabular text-slate-500 dark:text-slate-400 whitespace-nowrap border-b border-slate-100 dark:border-slate-800"
+                        >
                           {m > 0 ? formatBRL(m) : '—'}
                         </td>
                       ))}
-                      <td className="px-4 py-2 text-right font-mono-tabular font-medium">{formatBRL(r.totalCents)}</td>
+                      <td className="px-4 py-2 text-right font-mono-tabular font-medium whitespace-nowrap border-b border-l border-slate-100 dark:border-slate-800">
+                        {formatBRL(r.totalCents)}
+                      </td>
                     </tr>
                   ))}
 
-                  <tr className="bg-rose-50/50 dark:bg-rose-950/20 font-semibold text-rose-700 dark:text-rose-400">
-                    <td className="px-4 py-2.5">(-) DESPESAS</td>
+                  <tr className="font-semibold text-rose-700 dark:text-rose-400">
+                    <td className="px-4 py-2.5 sticky left-0 z-10 bg-rose-50 dark:bg-[#2B161C] border-b border-r border-rose-200/80 dark:border-rose-900/60 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] whitespace-nowrap">
+                      (-) DESPESAS
+                    </td>
                     {dre.monthlyExpense.map((val, i) => (
-                      <td key={i} className="px-3 py-2.5 text-right font-mono-tabular">
+                      <td
+                        key={i}
+                        className="px-3 py-2.5 text-right font-mono-tabular whitespace-nowrap bg-rose-50/60 dark:bg-[#2B161C]/60 border-b border-rose-100 dark:border-rose-900/40"
+                      >
                         {formatBRL(val)}
                       </td>
                     ))}
-                    <td className="px-4 py-2.5 text-right font-mono-tabular">{formatBRL(dre.totalExpenseCents)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono-tabular whitespace-nowrap bg-rose-50/60 dark:bg-[#2B161C]/60 border-b border-l border-rose-100 dark:border-rose-900/40">
+                      {formatBRL(dre.totalExpenseCents)}
+                    </td>
                   </tr>
                   {dre.expenseRows.map((r) => (
-                    <tr key={`exp_${r.categoryName}`}>
-                      <td className="px-4 py-2 pl-7 text-slate-700 dark:text-slate-300">{r.categoryName}</td>
+                    <tr key={`exp_${r.categoryName}`} className="group hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-4 py-2 pl-7 text-slate-700 dark:text-slate-300 sticky left-0 z-10 bg-white dark:bg-[#19262E] group-hover:bg-slate-50 dark:group-hover:bg-[#1E2E38] border-b border-r border-slate-100 dark:border-slate-800 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)]">
+                        {r.categoryName}
+                      </td>
                       {r.months.map((m, i) => (
-                        <td key={i} className="px-3 py-2 text-right font-mono-tabular text-slate-500">
+                        <td
+                          key={i}
+                          className="px-3 py-2 text-right font-mono-tabular text-slate-500 dark:text-slate-400 whitespace-nowrap border-b border-slate-100 dark:border-slate-800"
+                        >
                           {m > 0 ? formatBRL(m) : '—'}
                         </td>
                       ))}
-                      <td className="px-4 py-2 text-right font-mono-tabular font-medium">{formatBRL(r.totalCents)}</td>
+                      <td className="px-4 py-2 text-right font-mono-tabular font-medium whitespace-nowrap border-b border-l border-slate-100 dark:border-slate-800">
+                        {formatBRL(r.totalCents)}
+                      </td>
                     </tr>
                   ))}
 
-                  <tr className="bg-slate-100 dark:bg-slate-800/80 font-bold text-[#142B35] dark:text-white">
-                    <td className="px-4 py-3">(=) RESULTADO LÍQUIDO</td>
+                  <tr className="font-bold text-[#142B35] dark:text-white">
+                    <td className="px-4 py-3 sticky left-0 z-10 bg-slate-100 dark:bg-slate-800 border-t border-r border-slate-200 dark:border-slate-700 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] whitespace-nowrap">
+                      (=) RESULTADO LÍQUIDO
+                    </td>
                     {dre.monthlyNet.map((val, i) => (
                       <td
                         key={i}
-                        className={`px-3 py-3 text-right font-mono-tabular ${
+                        className={`px-3 py-3 text-right font-mono-tabular whitespace-nowrap bg-slate-100 dark:bg-slate-800 border-t border-slate-200 dark:border-slate-700 ${
                           val >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                         }`}
                       >
                         {formatBRL(val)}
                       </td>
                     ))}
-                    <td className="px-4 py-3 text-right font-mono-tabular">{formatBRL(dre.netResultCents)}</td>
+                    <td className="px-4 py-3 text-right font-mono-tabular whitespace-nowrap bg-slate-100 dark:bg-slate-800 border-t border-l border-slate-200 dark:border-slate-700">
+                      {formatBRL(dre.netResultCents)}
+                    </td>
                   </tr>
                 </tbody>
               </table>

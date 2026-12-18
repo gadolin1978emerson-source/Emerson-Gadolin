@@ -24,6 +24,8 @@ import {
   aggregateThreeMonthSpendingHistory,
   computeAccountBalances,
   evaluateBudgetStatus,
+  sortByNameAlphabetical,
+  sortCategoriesAlphabetical,
   validateCNPJ,
   validateCPF,
 } from '../financeRules.ts';
@@ -721,10 +723,12 @@ planningRegistryRouter.get('/categories', requireAuth, async (req: AuthRequest, 
     const cats = await db.select().from(categories).where(eq(categories.userId, userId));
     const subs = await db.select().from(subcategories).where(eq(subcategories.userId, userId));
     return res.json(
-      cats.map((c) => ({
-        ...c,
-        subcategories: subs.filter((s) => s.categoryId === c.id),
-      }))
+      sortCategoriesAlphabetical(
+        cats.map((c) => ({
+          ...c,
+          subcategories: subs.filter((s) => s.categoryId === c.id),
+        }))
+      )
     );
   } catch (error) {
     console.error('Get categories error:', error);
@@ -749,6 +753,7 @@ planningRegistryRouter.post('/categories', requireAuth, async (req: AuthRequest,
         icon: String(req.body?.icon || 'tag'),
       })
       .returning();
+    emitUserEvent(userId, 'category:updated', { id: created.id });
     return res.status(201).json({ ...created, subcategories: [] });
   } catch (error) {
     console.error('Create category error:', error);
@@ -761,7 +766,14 @@ planningRegistryRouter.patch('/categories/:id', requireAuth, async (req: AuthReq
     const userId = req.authUser!.id;
     const id = Number(req.params.id);
     const updates: Record<string, unknown> = {};
-    if (req.body?.name) updates.name = String(req.body.name).trim();
+    if (req.body?.name !== undefined) {
+      const trimmed = String(req.body.name).trim();
+      if (!trimmed) return res.status(400).json({ error: 'Informe o nome da categoria.' });
+      updates.name = trimmed;
+    }
+    if (req.body?.type === 'income' || req.body?.type === 'expense') {
+      updates.type = req.body.type;
+    }
     if (req.body?.color) updates.color = String(req.body.color);
     if (req.body?.icon) updates.icon = String(req.body.icon);
     const [updated] = await db
@@ -769,6 +781,8 @@ planningRegistryRouter.patch('/categories/:id', requireAuth, async (req: AuthReq
       .set(updates)
       .where(and(eq(categories.id, id), eq(categories.userId, userId)))
       .returning();
+    if (!updated) return res.status(404).json({ error: 'Categoria não encontrada.' });
+    emitUserEvent(userId, 'category:updated', { id });
     return res.json(updated);
   } catch (error) {
     console.error('Update category error:', error);
@@ -779,7 +793,9 @@ planningRegistryRouter.patch('/categories/:id', requireAuth, async (req: AuthReq
 planningRegistryRouter.delete('/categories/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const userId = req.authUser!.id;
-    await db.delete(categories).where(and(eq(categories.id, Number(req.params.id)), eq(categories.userId, userId)));
+    const id = Number(req.params.id);
+    await db.delete(categories).where(and(eq(categories.id, id), eq(categories.userId, userId)));
+    emitUserEvent(userId, 'category:updated', { id });
     return res.json({ success: true });
   } catch (error) {
     console.error('Delete category error:', error);
@@ -797,6 +813,7 @@ planningRegistryRouter.post('/subcategories', requireAuth, async (req: AuthReque
       .insert(subcategories)
       .values({ userId, categoryId, name })
       .returning();
+    emitUserEvent(userId, 'subcategory:updated', { id: created.id, categoryId });
     return res.status(201).json(created);
   } catch (error) {
     console.error('Create subcategory error:', error);
@@ -804,10 +821,50 @@ planningRegistryRouter.post('/subcategories', requireAuth, async (req: AuthReque
   }
 });
 
+planningRegistryRouter.patch('/subcategories/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.authUser!.id;
+    const id = Number(req.params.id);
+    const updates: Record<string, unknown> = {};
+    if (req.body?.name !== undefined) {
+      const trimmed = String(req.body.name).trim();
+      if (!trimmed) return res.status(400).json({ error: 'Informe o nome da subcategoria.' });
+      updates.name = trimmed;
+    }
+    if (req.body?.categoryId !== undefined) {
+      const nextCatId = Number(req.body.categoryId);
+      if (!nextCatId) return res.status(400).json({ error: 'Categoria inválida.' });
+      const [catOwned] = await db
+        .select({ id: categories.id })
+        .from(categories)
+        .where(and(eq(categories.id, nextCatId), eq(categories.userId, userId)))
+        .limit(1);
+      if (!catOwned) return res.status(404).json({ error: 'Categoria não encontrada.' });
+      updates.categoryId = nextCatId;
+    }
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ error: 'Nenhum campo para atualizar.' });
+    }
+    const [updated] = await db
+      .update(subcategories)
+      .set(updates)
+      .where(and(eq(subcategories.id, id), eq(subcategories.userId, userId)))
+      .returning();
+    if (!updated) return res.status(404).json({ error: 'Subcategoria não encontrada.' });
+    emitUserEvent(userId, 'subcategory:updated', { id });
+    return res.json(updated);
+  } catch (error) {
+    console.error('Update subcategory error:', error);
+    return res.status(500).json({ error: 'Erro ao atualizar subcategoria.' });
+  }
+});
+
 planningRegistryRouter.delete('/subcategories/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const userId = req.authUser!.id;
-    await db.delete(subcategories).where(and(eq(subcategories.id, Number(req.params.id)), eq(subcategories.userId, userId)));
+    const id = Number(req.params.id);
+    await db.delete(subcategories).where(and(eq(subcategories.id, id), eq(subcategories.userId, userId)));
+    emitUserEvent(userId, 'subcategory:updated', { id });
     return res.json({ success: true });
   } catch (error) {
     console.error('Delete subcategory error:', error);
@@ -902,7 +959,7 @@ planningRegistryRouter.delete('/payment-methods/:id', requireAuth, async (req: A
 planningRegistryRouter.get('/contacts', requireAuth, async (req: AuthRequest, res) => {
   try {
     const list = await db.select().from(contacts).where(eq(contacts.userId, req.authUser!.id));
-    return res.json(list);
+    return res.json(sortByNameAlphabetical(list));
   } catch (error) {
     console.error('Get contacts error:', error);
     return res.status(500).json({ error: 'Erro ao carregar contatos.' });
@@ -934,6 +991,7 @@ planningRegistryRouter.post('/contacts', requireAuth, async (req: AuthRequest, r
       })
       .returning();
 
+    emitUserEvent(req.authUser!.id, 'contact:updated', { id: created.id });
     return res.status(201).json(created);
   } catch (error) {
     console.error('Create contact error:', error);
@@ -991,7 +1049,8 @@ planningRegistryRouter.post('/contacts/import', requireAuth, async (req: AuthReq
     if (validRows.length === 0) return res.status(400).json({ error: 'Nenhum contato válido encontrado.' });
 
     const inserted = await db.insert(contacts).values(validRows).returning();
-    return res.status(201).json({ importedCount: inserted.length, contacts: inserted });
+    emitUserEvent(userId, 'contact:updated', { importedCount: inserted.length });
+    return res.status(201).json({ importedCount: inserted.length, contacts: sortByNameAlphabetical(inserted) });
   } catch (error) {
     console.error('Import contacts error:', error);
     return res.status(500).json({ error: 'Erro ao importar contatos.' });
@@ -1044,7 +1103,9 @@ planningRegistryRouter.patch('/contacts/:id', requireAuth, async (req: AuthReque
 
 planningRegistryRouter.delete('/contacts/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
-    await db.delete(contacts).where(and(eq(contacts.id, Number(req.params.id)), eq(contacts.userId, req.authUser!.id)));
+    const id = Number(req.params.id);
+    await db.delete(contacts).where(and(eq(contacts.id, id), eq(contacts.userId, req.authUser!.id)));
+    emitUserEvent(req.authUser!.id, 'contact:updated', { id });
     return res.json({ success: true });
   } catch (error) {
     console.error('Delete contact error:', error);

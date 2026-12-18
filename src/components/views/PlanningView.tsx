@@ -16,7 +16,15 @@ import {
   Trash2,
   TrendingUp,
 } from 'lucide-react';
-import { apiFetch, currentMonthISO, formatBRL, formatDateBR, parseCurrencyToCents, todayISO } from '../../lib/api.ts';
+import {
+  apiFetch,
+  currentMonthISO,
+  formatBRL,
+  formatDateBR,
+  parseCurrencyToCents,
+  sortCategoriesAlphabetical,
+  todayISO,
+} from '../../lib/api.ts';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { Button, Card, Modal, inputCls, labelCls } from '../ui/Primitives.tsx';
 
@@ -210,13 +218,14 @@ export function PlanningView({
       apiFetch<Array<{ id: number; name: string }>>('/api/accounts'),
       apiFetch<typeof patrimony>('/api/patrimony'),
     ]);
+    const sortedExpenseCats = sortCategoriesAlphabetical(cats.filter((c) => c.type === 'expense'));
     setBudgets(b);
     setGoals(g);
     setCostCenters(cc);
-    setCategories(cats.filter((c) => c.type === 'expense'));
+    setCategories(sortedExpenseCats);
     setAccounts(accs);
     setPatrimony(pat);
-    if (cats[0] && !bCatId) setBCatId(String(cats.find((c) => c.type === 'expense')?.id || ''));
+    if (sortedExpenseCats[0] && !bCatId) setBCatId(String(sortedExpenseCats[0].id));
     if (accs[0] && !contribAccId) setContribAccId(String(accs[0].id));
   };
 

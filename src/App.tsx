@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownCircle,
   ArrowLeftRight,
   ArrowUpCircle,
@@ -41,6 +42,7 @@ import { TransactionsView } from './components/views/TransactionsView.tsx';
 import { AccountsView } from './components/views/AccountsView.tsx';
 import { CreditCardsView } from './components/views/CreditCardsView.tsx';
 import { PayablesReceivablesView } from './components/views/PayablesReceivablesView.tsx';
+import { OverdueBillsView } from './components/views/OverdueBillsView.tsx';
 import { CashFlowView } from './components/views/CashFlowView.tsx';
 import { PlanningView } from './components/views/PlanningView.tsx';
 import { RegistriesView } from './components/views/RegistriesView.tsx';
@@ -57,6 +59,7 @@ type NavKey =
   | 'cash_flow'
   | 'payables'
   | 'receivables'
+  | 'overdue_bills'
   | 'accounts'
   | 'statements'
   | 'cards'
@@ -177,6 +180,7 @@ function KendyWebShell() {
         { id: 'cash_flow', label: 'Fluxo de Caixa', icon: TrendingUp },
         { id: 'payables', label: 'Contas a Pagar', icon: ArrowDownCircle },
         { id: 'receivables', label: 'Contas a Receber', icon: ArrowUpCircle },
+        { id: 'overdue_bills', label: 'Contas Vencidas', icon: AlertTriangle },
         { id: 'settled', label: 'Pagas e Recebidas', icon: Wallet },
         { id: 'transfers', label: 'Transferências', icon: ArrowLeftRight },
       ],
@@ -280,6 +284,16 @@ function KendyWebShell() {
         return <PayablesReceivablesView mode="payables" />;
       case 'receivables':
         return <PayablesReceivablesView mode="receivables" />;
+      case 'overdue_bills':
+        return (
+          <OverdueBillsView
+            onNavigate={(t) => setActiveNav(t as NavKey)}
+            onEditTx={(tx) => {
+              setEditingTx(tx);
+              setTxModalOpen(true);
+            }}
+          />
+        );
       case 'accounts':
         return <AccountsView initialTab="accounts" />;
       case 'statements':

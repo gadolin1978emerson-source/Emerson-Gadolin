@@ -1,23 +1,36 @@
 import { Router } from 'express';
-import { and, desc, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { db } from '../../db/index.ts';
 import {
   accounts,
   bankInstitutions,
+  categories,
+  contacts,
+  costCenters,
+  paymentMethods,
+  subcategories,
   transactionAttachments,
+  transactionFillRules,
   transactions,
   transfers,
 } from '../../db/schema.ts';
 import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
-import { computeAccountBalances, splitInstallments } from '../financeRules.ts';
+import {
+  computeAccountBalances,
+  computeNextDailyDocumentNumber,
+  formatDailyDocumentNumber,
+  matchTransactionFillRule,
+  normalizeRuleText,
+  splitInstallments,
+} from '../financeRules.ts';
 import { syncBudgetAlertsForUserMonth } from '../budgetAlerts.ts';
 import { emitUserEvent } from '../realtime.ts';
 
 export const accountsLedgerRouter = Router();
 
 const ALLOWED_MIME_OR_EXT = /\.(pdf|jpg|jpeg|png|xml|xls|xlsx|doc|docx|ofx|txt|zip)$/i;
-const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS_PER_TX = 10;
 
 function addDateOffset(dateStr: string, recurrence: string, index: number): string {
@@ -275,6 +288,29 @@ accountsLedgerRouter.get('/transactions', requireAuth, async (req: AuthRequest, 
   }
 });
 
+// GET /api/transactions/next-document-number
+accountsLedgerRouter.get('/transactions/next-document-number', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.authUser!.id;
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const dateISO = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : new Date().toISOString().slice(0, 10);
+
+    const existingDocs = await db
+      .select({ documentNumber: transactions.documentNumber })
+      .from(transactions)
+      .where(and(eq(transactions.userId, userId), isNotNull(transactions.documentNumber)));
+
+    const nextDoc = computeNextDailyDocumentNumber(
+      existingDocs.map((d) => d.documentNumber),
+      dateISO
+    );
+    return res.json(nextDoc);
+  } catch (error) {
+    console.error('Get next document number error:', error);
+    return res.status(500).json({ error: 'Erro ao calcular próximo número de documento.' });
+  }
+});
+
 // POST /api/transactions
 accountsLedgerRouter.post('/transactions', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -312,6 +348,33 @@ accountsLedgerRouter.post('/transactions', requireAuth, async (req: AuthRequest,
       .limit(1);
     if (!ownAccount) return res.status(404).json({ error: 'Conta bancária não encontrada.' });
 
+    const rawDocDate = typeof req.body?.documentDate === 'string' ? req.body.documentDate.trim() : '';
+    const docDateISO = /^\d{4}-\d{2}-\d{2}$/.test(rawDocDate) ? rawDocDate : new Date().toISOString().slice(0, 10);
+    const manualDocNumber =
+      req.body?.documentNumber !== undefined && req.body?.documentNumber !== null
+        ? String(req.body.documentNumber).trim()
+        : '';
+    const autoDocumentNumber = req.body?.autoDocumentNumber !== false;
+
+    const existingDocs = await db
+      .select({ documentNumber: transactions.documentNumber })
+      .from(transactions)
+      .where(and(eq(transactions.userId, userId), isNotNull(transactions.documentNumber)));
+
+    let nextDocSeq = computeNextDailyDocumentNumber(
+      existingDocs.map((d) => d.documentNumber),
+      docDateISO
+    ).sequence;
+
+    const resolveRowDocNumber = (index: number): string => {
+      if (!autoDocumentNumber && manualDocNumber && index === 0) {
+        return manualDocNumber;
+      }
+      const formatted = formatDailyDocumentNumber(nextDocSeq, docDateISO);
+      nextDocSeq += 1;
+      return formatted;
+    };
+
     const createdRows = [];
 
     if (totalInstallments > 1) {
@@ -327,6 +390,7 @@ accountsLedgerRouter.post('/transactions', requireAuth, async (req: AuthRequest,
             userId,
             type,
             description: `${description} (${i + 1}/${totalInstallments})`,
+            documentNumber: resolveRowDocNumber(i),
             amountCents: parts[i],
             competenceDate: instComp,
             dueDate: instDue,
@@ -358,6 +422,7 @@ accountsLedgerRouter.post('/transactions', requireAuth, async (req: AuthRequest,
             userId,
             type,
             description,
+            documentNumber: resolveRowDocNumber(i),
             amountCents,
             competenceDate: recComp,
             dueDate: recDue,
@@ -383,6 +448,7 @@ accountsLedgerRouter.post('/transactions', requireAuth, async (req: AuthRequest,
           userId,
           type,
           description,
+          documentNumber: resolveRowDocNumber(0),
           amountCents,
           competenceDate,
           dueDate,
@@ -408,6 +474,18 @@ accountsLedgerRouter.post('/transactions', requireAuth, async (req: AuthRequest,
       }
     }
 
+    const appliedFillRuleId = req.body?.appliedFillRuleId ? Number(req.body.appliedFillRuleId) : null;
+    if (appliedFillRuleId && Number.isInteger(appliedFillRuleId) && appliedFillRuleId > 0) {
+      await db
+        .update(transactionFillRules)
+        .set({
+          usageCount: sql`${transactionFillRules.usageCount} + 1`,
+          lastUsedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(transactionFillRules.id, appliedFillRuleId), eq(transactionFillRules.userId, userId)));
+    }
+
     emitUserEvent(userId, 'transaction:created', { count: createdRows.length });
     return res.status(201).json(createdRows.length === 1 ? createdRows[0] : createdRows);
   } catch (error) {
@@ -431,6 +509,9 @@ accountsLedgerRouter.patch('/transactions/:id', requireAuth, async (req: AuthReq
 
     const updates: Record<string, unknown> = { updatedAt: new Date() };
     if (req.body?.description !== undefined) updates.description = String(req.body.description).trim();
+    if (req.body?.documentNumber !== undefined) {
+      updates.documentNumber = req.body.documentNumber ? String(req.body.documentNumber).trim() : null;
+    }
     if (req.body?.amountCents !== undefined) updates.amountCents = Math.round(Number(req.body.amountCents));
     if (req.body?.competenceDate !== undefined) updates.competenceDate = String(req.body.competenceDate);
     if (req.body?.dueDate !== undefined) updates.dueDate = String(req.body.dueDate);
@@ -551,8 +632,9 @@ accountsLedgerRouter.post('/transactions/:id/attachments', requireAuth, async (r
         error: 'Formato não permitido. Aceitos: PDF, JPG, PNG, JPEG, XML, Excel, Word, OFX, TXT e ZIP.',
       });
     }
-    if (sizeBytes > MAX_ATTACHMENT_BYTES) {
-      return res.status(400).json({ error: 'Cada arquivo deve ter no máximo 5 MB.' });
+    const actualDecodedBytes = Buffer.from(fileDataBase64, 'base64').byteLength;
+    if (sizeBytes > MAX_ATTACHMENT_BYTES || actualDecodedBytes > MAX_ATTACHMENT_BYTES) {
+      return res.status(400).json({ error: 'Cada arquivo deve ter no máximo 10 MB.' });
     }
 
     const [saved] = await db
@@ -721,5 +803,229 @@ accountsLedgerRouter.delete('/transfers/:id', requireAuth, async (req: AuthReque
   } catch (error) {
     console.error('Delete transfer error:', error);
     return res.status(500).json({ error: 'Erro ao excluir transferência.' });
+  }
+});
+
+// ===== TRANSACTION FILL RULES (Auto-fill rules for new income/expense) =====
+
+async function sanitizeRuleReferences(userId: number, body: Record<string, unknown>) {
+  const toPosInt = (v: unknown) => {
+    const n = Number(v);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  };
+
+  const reqAccountId = toPosInt(body.accountId);
+  const reqCategoryId = toPosInt(body.categoryId);
+  const reqSubcategoryId = toPosInt(body.subcategoryId);
+  const reqCostCenterId = toPosInt(body.costCenterId);
+  const reqContactId = toPosInt(body.contactId);
+  const reqMatchContactId = toPosInt(body.matchContactId);
+  const reqPaymentMethodId = toPosInt(body.paymentMethodId);
+
+  const [accRow, catRow, subRow, ccRow, contRow, matchContRow, pmRow] = await Promise.all([
+    reqAccountId
+      ? db.select({ id: accounts.id }).from(accounts).where(and(eq(accounts.id, reqAccountId), eq(accounts.userId, userId))).limit(1)
+      : Promise.resolve([]),
+    reqCategoryId
+      ? db.select({ id: categories.id }).from(categories).where(and(eq(categories.id, reqCategoryId), eq(categories.userId, userId))).limit(1)
+      : Promise.resolve([]),
+    reqSubcategoryId
+      ? db.select({ id: subcategories.id }).from(subcategories).where(and(eq(subcategories.id, reqSubcategoryId), eq(subcategories.userId, userId))).limit(1)
+      : Promise.resolve([]),
+    reqCostCenterId
+      ? db.select({ id: costCenters.id }).from(costCenters).where(and(eq(costCenters.id, reqCostCenterId), eq(costCenters.userId, userId))).limit(1)
+      : Promise.resolve([]),
+    reqContactId
+      ? db.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.id, reqContactId), eq(contacts.userId, userId))).limit(1)
+      : Promise.resolve([]),
+    reqMatchContactId
+      ? db.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.id, reqMatchContactId), eq(contacts.userId, userId))).limit(1)
+      : Promise.resolve([]),
+    reqPaymentMethodId
+      ? db.select({ id: paymentMethods.id }).from(paymentMethods).where(and(eq(paymentMethods.id, reqPaymentMethodId), eq(paymentMethods.userId, userId))).limit(1)
+      : Promise.resolve([]),
+  ]);
+
+  return {
+    accountId: accRow[0]?.id ?? null,
+    categoryId: catRow[0]?.id ?? null,
+    subcategoryId: subRow[0]?.id ?? null,
+    costCenterId: ccRow[0]?.id ?? null,
+    contactId: contRow[0]?.id ?? null,
+    matchContactId: matchContRow[0]?.id ?? null,
+    paymentMethodId: pmRow[0]?.id ?? null,
+  };
+}
+
+// GET /api/transaction-fill-rules
+accountsLedgerRouter.get('/transaction-fill-rules', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.authUser!.id;
+    const list = await db
+      .select()
+      .from(transactionFillRules)
+      .where(eq(transactionFillRules.userId, userId))
+      .orderBy(desc(transactionFillRules.usageCount), desc(transactionFillRules.id));
+    return res.json(list);
+  } catch (error) {
+    console.error('List transaction fill rules error:', error);
+    return res.status(500).json({ error: 'Erro ao carregar regras de preenchimento.' });
+  }
+});
+
+// POST /api/transaction-fill-rules/match
+accountsLedgerRouter.post('/transaction-fill-rules/match', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.authUser!.id;
+    const rawType = String(req.body?.type || 'expense');
+    const type: 'income' | 'expense' = rawType === 'income' ? 'income' : 'expense';
+    const description = String(req.body?.description || '');
+    const contactId = req.body?.contactId ? Number(req.body.contactId) : null;
+
+    if (normalizeRuleText(description).length < 2 && !contactId) {
+      return res.json({ match: null });
+    }
+
+    const activeRules = await db
+      .select()
+      .from(transactionFillRules)
+      .where(and(eq(transactionFillRules.userId, userId), eq(transactionFillRules.isActive, true)));
+
+    const match = matchTransactionFillRule(activeRules, {
+      type,
+      description,
+      contactId,
+    });
+
+    return res.json({ match });
+  } catch (error) {
+    console.error('Match transaction fill rule error:', error);
+    return res.status(500).json({ error: 'Erro ao buscar regra de preenchimento.' });
+  }
+});
+
+// POST /api/transaction-fill-rules
+accountsLedgerRouter.post('/transaction-fill-rules', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.authUser!.id;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawType = String(body.transactionType || 'expense');
+    const transactionType =
+      rawType === 'income' || rawType === 'expense' || rawType === 'both' ? rawType : 'expense';
+    const rawMode = String(body.matchMode || 'contains');
+    const matchMode =
+      rawMode === 'exact' || rawMode === 'starts_with' || rawMode === 'contains' ? rawMode : 'contains';
+
+    const matchText = String(body.matchText || '').trim();
+    const normalizedMatchText = normalizeRuleText(matchText);
+    const refs = await sanitizeRuleReferences(userId, body);
+
+    if (normalizedMatchText.length < 2 && !refs.matchContactId) {
+      return res.status(400).json({
+        error: 'Informe uma palavra-chave com pelo menos 2 caracteres ou vincule um contato para a regra.',
+      });
+    }
+
+    const name = String(body.name || '').trim() || matchText || 'Regra automática';
+    const rawAmount = body.amountCents !== undefined && body.amountCents !== null ? Math.round(Number(body.amountCents)) : null;
+    const amountCents = rawAmount !== null && Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : null;
+    const fillDescription = body.fillDescription ? String(body.fillDescription).trim() : null;
+    const isSettled = typeof body.isSettled === 'boolean' ? body.isSettled : null;
+    const recurrenceType =
+      typeof body.recurrenceType === 'string' && ['none', 'weekly', 'monthly', 'yearly'].includes(body.recurrenceType)
+        ? body.recurrenceType
+        : null;
+    const notes = body.notes ? String(body.notes).trim() : null;
+
+    const [created] = await db
+      .insert(transactionFillRules)
+      .values({
+        userId,
+        name,
+        transactionType,
+        matchMode,
+        matchText,
+        normalizedMatchText,
+        matchContactId: refs.matchContactId,
+        fillDescription,
+        amountCents,
+        accountId: refs.accountId,
+        categoryId: refs.categoryId,
+        subcategoryId: refs.subcategoryId,
+        costCenterId: refs.costCenterId,
+        contactId: refs.contactId,
+        paymentMethodId: refs.paymentMethodId,
+        isSettled,
+        recurrenceType,
+        notes,
+        isActive: body.isActive !== undefined ? Boolean(body.isActive) : true,
+      })
+      .returning();
+
+    emitUserEvent(userId, 'fill_rule:updated', { ruleId: created.id });
+    return res.status(201).json(created);
+  } catch (error) {
+    console.error('Create transaction fill rule error:', error);
+    return res.status(500).json({ error: 'Erro ao criar regra de preenchimento.' });
+  }
+});
+
+// PATCH /api/transaction-fill-rules/:id
+accountsLedgerRouter.patch('/transaction-fill-rules/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.authUser!.id;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Regra inválida.' });
+    }
+
+    const [existing] = await db
+      .select()
+      .from(transactionFillRules)
+      .where(and(eq(transactionFillRules.id, id), eq(transactionFillRules.userId, userId)))
+      .limit(1);
+    if (!existing) return res.status(404).json({ error: 'Regra não encontrada.' });
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const updates: Record<string, unknown> = { updatedAt: new Date() };
+    if (body.isActive !== undefined) updates.isActive = Boolean(body.isActive);
+    if (body.name !== undefined) updates.name = String(body.name).trim() || existing.name;
+    if (body.matchMode !== undefined) {
+      const m = String(body.matchMode);
+      if (m === 'contains' || m === 'exact' || m === 'starts_with') updates.matchMode = m;
+    }
+    if (body.matchText !== undefined) {
+      const mt = String(body.matchText).trim();
+      updates.matchText = mt;
+      updates.normalizedMatchText = normalizeRuleText(mt);
+    }
+
+    const [updated] = await db
+      .update(transactionFillRules)
+      .set(updates)
+      .where(and(eq(transactionFillRules.id, id), eq(transactionFillRules.userId, userId)))
+      .returning();
+
+    emitUserEvent(userId, 'fill_rule:updated', { ruleId: id });
+    return res.json(updated);
+  } catch (error) {
+    console.error('Update transaction fill rule error:', error);
+    return res.status(500).json({ error: 'Erro ao atualizar regra de preenchimento.' });
+  }
+});
+
+// DELETE /api/transaction-fill-rules/:id
+accountsLedgerRouter.delete('/transaction-fill-rules/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.authUser!.id;
+    const id = Number(req.params.id);
+    await db
+      .delete(transactionFillRules)
+      .where(and(eq(transactionFillRules.id, id), eq(transactionFillRules.userId, userId)));
+    emitUserEvent(userId, 'fill_rule:updated', { ruleId: id });
+    return res.json({ success: true });
+  } catch (error) {
+    console.error('Delete transaction fill rule error:', error);
+    return res.status(500).json({ error: 'Erro ao excluir regra de preenchimento.' });
   }
 });

@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Edit2, Plus, Search, Trash2, Upload } from 'lucide-react';
-import { apiFetch } from '../../lib/api.ts';
+import { Check, Edit2, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import {
+  apiFetch,
+  sortByNameAlphabetical,
+  sortCategoriesAlphabetical,
+  upsertCategorySorted,
+  upsertSubcategorySorted,
+} from '../../lib/api.ts';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { Button, Card, Modal, inputCls, labelCls } from '../ui/Primitives.tsx';
 
@@ -9,7 +15,7 @@ export function RegistriesView({
 }: {
   initialTab?: 'categories' | 'contacts' | 'payment_methods';
 }) {
-  const { notifyToast } = useAuth();
+  const { notifyToast, realtimeTick } = useAuth();
   const [tab, setTab] = useState<'categories' | 'contacts' | 'payment_methods'>(initialTab);
 
   const [categories, setCategories] = useState<
@@ -23,6 +29,19 @@ export function RegistriesView({
   const [catType, setCatType] = useState<'income' | 'expense'>('expense');
   const [catColor, setCatColor] = useState('#142B35');
   const [subNameByCat, setSubNameByCat] = useState<Record<number, string>>({});
+
+  // Edit category modal state
+  const [editingCatId, setEditingCatId] = useState<number | null>(null);
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatType, setEditCatType] = useState<'income' | 'expense'>('expense');
+  const [editCatColor, setEditCatColor] = useState('#142B35');
+  const [editModalSubDrafts, setEditModalSubDrafts] = useState<Array<{ id: number; name: string }>>([]);
+  const [editModalNewSub, setEditModalNewSub] = useState('');
+  const [savingCatEdit, setSavingCatEdit] = useState(false);
+
+  // Inline subcategory editing state
+  const [editingSubId, setEditingSubId] = useState<number | null>(null);
+  const [editingSubName, setEditingSubName] = useState('');
 
   // Contact forms
   const [ctName, setCtName] = useState('');
@@ -64,14 +83,14 @@ export function RegistriesView({
       apiFetch<typeof contacts>('/api/contacts'),
       apiFetch<typeof paymentMethods>('/api/payment-methods'),
     ]);
-    setCategories(cats);
-    setContacts(conts);
+    setCategories(sortCategoriesAlphabetical(cats));
+    setContacts(sortByNameAlphabetical(conts as Array<{ name?: string | null } & Record<string, unknown>>));
     setPaymentMethods(pms);
   };
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [realtimeTick]);
 
   const handleLookupCnpj = async () => {
     try {
@@ -115,6 +134,107 @@ export function RegistriesView({
     setEditCtPhone(String(ct.phone || ''));
     setEditCtAddress(String(ct.address || ''));
     setEditCtNotes(String(ct.notes || ''));
+  };
+
+  const openEditCategory = (cat: {
+    id: number;
+    name: string;
+    type: string;
+    color: string;
+    subcategories: Array<{ id: number; name: string }>;
+  }) => {
+    setEditingCatId(cat.id);
+    setEditCatName(cat.name);
+    setEditCatType(cat.type === 'income' ? 'income' : 'expense');
+    setEditCatColor(cat.color || '#142B35');
+    setEditModalSubDrafts(sortByNameAlphabetical(cat.subcategories.map((s) => ({ id: s.id, name: s.name }))));
+    setEditModalNewSub('');
+  };
+
+  const handleUpdateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCatId) return;
+    const trimmedCat = editCatName.trim();
+    if (!trimmedCat) {
+      notifyToast('Validação', 'Informe o nome da categoria.', 'warning');
+      return;
+    }
+    setSavingCatEdit(true);
+    try {
+      await apiFetch(`/api/categories/${editingCatId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: trimmedCat,
+          type: editCatType,
+          color: editCatColor,
+        }),
+      });
+
+      const originalCat = categories.find((c) => c.id === editingCatId);
+      const originalSubMap = new Map((originalCat?.subcategories || []).map((s) => [s.id, s.name]));
+
+      for (const draft of editModalSubDrafts) {
+        const cleanSub = draft.name.trim();
+        if (cleanSub && cleanSub !== originalSubMap.get(draft.id)) {
+          await apiFetch(`/api/subcategories/${draft.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ name: cleanSub }),
+          });
+        }
+      }
+
+      if (editModalNewSub.trim()) {
+        await apiFetch('/api/subcategories', {
+          method: 'POST',
+          body: JSON.stringify({ categoryId: editingCatId, name: editModalNewSub.trim() }),
+        });
+      }
+
+      notifyToast('Categoria atualizada', trimmedCat, 'success');
+      setEditingCatId(null);
+      await load();
+    } catch (err) {
+      notifyToast('Erro', err instanceof Error ? err.message : 'Erro ao atualizar categoria.', 'error');
+    } finally {
+      setSavingCatEdit(false);
+    }
+  };
+
+  const handleCreateSubcategory = async (categoryId: number) => {
+    const val = (subNameByCat[categoryId] || '').trim();
+    if (!val) return;
+    try {
+      const createdSub = await apiFetch<{ id: number; name: string }>('/api/subcategories', {
+        method: 'POST',
+        body: JSON.stringify({ categoryId, name: val }),
+      });
+      setCategories((prev) => upsertSubcategorySorted(prev, categoryId, createdSub));
+      setSubNameByCat((p) => ({ ...p, [categoryId]: '' }));
+      notifyToast('Subcategoria criada', createdSub.name, 'success');
+      await load();
+    } catch (err) {
+      notifyToast('Erro', err instanceof Error ? err.message : 'Erro ao criar subcategoria.', 'error');
+    }
+  };
+
+  const handleSaveInlineSub = async (subId: number) => {
+    const clean = editingSubName.trim();
+    if (!clean) {
+      notifyToast('Validação', 'Informe o nome da subcategoria.', 'warning');
+      return;
+    }
+    try {
+      await apiFetch(`/api/subcategories/${subId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: clean }),
+      });
+      notifyToast('Subcategoria atualizada', clean, 'success');
+      setEditingSubId(null);
+      setEditingSubName('');
+      await load();
+    } catch (err) {
+      notifyToast('Erro', err instanceof Error ? err.message : 'Erro ao atualizar subcategoria.', 'error');
+    }
   };
 
   const handleUpdateContact = async (e: React.FormEvent) => {
@@ -236,13 +356,16 @@ export function RegistriesView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiFetch('/api/categories', {
+                const cleanName = catName.trim();
+                if (!cleanName) return;
+                const created = await apiFetch<typeof categories[number]>('/api/categories', {
                   method: 'POST',
-                  body: JSON.stringify({ name: catName, type: catType, color: catColor }),
+                  body: JSON.stringify({ name: cleanName, type: catType, color: catColor }),
                 });
+                setCategories((prev) => upsertCategorySorted(prev, created));
                 setCatName('');
-                notifyToast('Categoria criada', catName, 'success');
-                void load();
+                notifyToast('Categoria criada', created.name, 'success');
+                await load();
               }}
               className="space-y-3"
             >
@@ -269,41 +392,118 @@ export function RegistriesView({
             </form>
           </Card>
 
-          <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
-            {categories.map((c) => (
+          <div className="lg:col-span-2 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-500 dark:text-slate-400">
+              <span>{categories.length} categoria(s) cadastrada(s)</span>
+              <span className="font-medium text-[#142B35] dark:text-[#D6B45B]">
+                Classificação: Ordem alfabética automática (A–Z)
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {categories.map((c) => (
               <Card key={c.id} className="p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
                     <span className="w-3 h-3 rounded-sm shrink-0" style={{ backgroundColor: c.color }} />
-                    <span className="font-semibold text-sm text-[#142B35] dark:text-white">{c.name}</span>
-                    <span className="text-[11px] text-slate-400">· {c.type === 'income' ? 'Receita' : 'Despesa'}</span>
+                    <span className="font-semibold text-sm text-[#142B35] dark:text-white truncate">{c.name}</span>
+                    <span className="text-[11px] text-slate-400 shrink-0">· {c.type === 'income' ? 'Receita' : 'Despesa'}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiFetch(`/api/categories/${c.id}`, { method: 'DELETE' });
-                      void load();
-                    }}
-                    className="text-rose-500 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="inline-flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openEditCategory(c)}
+                      className="p-1 text-slate-500 hover:text-[#142B35] dark:hover:text-white rounded cursor-pointer"
+                      title="Editar categoria e subcategorias"
+                      aria-label="Editar categoria"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch(`/api/categories/${c.id}`, { method: 'DELETE' });
+                        void load();
+                      }}
+                      className="p-1 text-rose-500 hover:text-rose-600 rounded cursor-pointer"
+                      title="Excluir categoria"
+                      aria-label="Excluir categoria"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
-                <div className="space-y-1 pl-3 border-l border-slate-200 dark:border-slate-800">
+                <div className="space-y-1.5 pl-3 border-l border-slate-200 dark:border-slate-800">
                   {c.subcategories.map((sub) => (
-                    <div key={sub.id} className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
-                      <span>{sub.name}</span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await apiFetch(`/api/subcategories/${sub.id}`, { method: 'DELETE' });
-                          void load();
-                        }}
-                        className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                      >
-                        ×
-                      </button>
+                    <div key={sub.id} className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                      {editingSubId === sub.id ? (
+                        <div className="flex items-center gap-1 flex-1 min-w-0">
+                          <input
+                            autoFocus
+                            value={editingSubName}
+                            onChange={(e) => setEditingSubName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveInlineSub(sub.id);
+                              } else if (e.key === 'Escape') {
+                                setEditingSubId(null);
+                                setEditingSubName('');
+                              }
+                            }}
+                            className={`${inputCls} py-1 text-xs`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveInlineSub(sub.id)}
+                            className="p-1 text-emerald-600 hover:text-emerald-700 cursor-pointer shrink-0"
+                            title="Salvar subcategoria"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSubId(null);
+                              setEditingSubName('');
+                            }}
+                            className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer shrink-0"
+                            title="Cancelar"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <span className="truncate">{sub.name}</span>
+                          <div className="inline-flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSubId(sub.id);
+                                setEditingSubName(sub.name);
+                              }}
+                              className="p-0.5 text-slate-400 hover:text-[#142B35] dark:hover:text-white cursor-pointer"
+                              title="Editar subcategoria"
+                              aria-label="Editar subcategoria"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiFetch(`/api/subcategories/${sub.id}`, { method: 'DELETE' });
+                                void load();
+                              }}
+                              className="p-0.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                              title="Excluir subcategoria"
+                              aria-label="Excluir subcategoria"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   ))}
                   <div className="flex gap-1 pt-1">
@@ -311,21 +511,18 @@ export function RegistriesView({
                       placeholder="Nova subcategoria..."
                       value={subNameByCat[c.id] || ''}
                       onChange={(e) => setSubNameByCat((p) => ({ ...p, [c.id]: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleCreateSubcategory(c.id);
+                        }
+                      }}
                       className={`${inputCls} py-1 text-xs`}
                     />
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={async () => {
-                        const val = (subNameByCat[c.id] || '').trim();
-                        if (!val) return;
-                        await apiFetch('/api/subcategories', {
-                          method: 'POST',
-                          body: JSON.stringify({ categoryId: c.id, name: val }),
-                        });
-                        setSubNameByCat((p) => ({ ...p, [c.id]: '' }));
-                        void load();
-                      }}
+                      onClick={() => void handleCreateSubcategory(c.id)}
                     >
                       +
                     </Button>
@@ -333,6 +530,7 @@ export function RegistriesView({
                 </div>
               </Card>
             ))}
+            </div>
           </div>
         </div>
       )}
@@ -681,6 +879,93 @@ export function RegistriesView({
             </Button>
             <Button type="submit" disabled={savingContactEdit}>
               {savingContactEdit ? 'Salvando...' : 'Salvar alterações'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+      <Modal
+        open={editingCatId !== null}
+        onClose={() => setEditingCatId(null)}
+        title="Editar Categoria e Subcategorias"
+        maxWidth="max-w-lg"
+      >
+        <form onSubmit={handleUpdateCategory} className="space-y-4">
+          <div>
+            <label className={labelCls}>Nome da categoria</label>
+            <input required value={editCatName} onChange={(e) => setEditCatName(e.target.value)} className={inputCls} />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelCls}>Tipo</label>
+              <select
+                value={editCatType}
+                onChange={(e) => setEditCatType(e.target.value as 'income' | 'expense')}
+                className={inputCls}
+              >
+                <option value="expense">Despesa</option>
+                <option value="income">Receita</option>
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>Cor</label>
+              <input
+                type="color"
+                value={editCatColor}
+                onChange={(e) => setEditCatColor(e.target.value)}
+                className="w-full h-9 rounded-lg border border-slate-300 cursor-pointer"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <label className={labelCls}>Subcategorias vinculadas</label>
+            {editModalSubDrafts.length === 0 ? (
+              <p className="text-xs text-slate-400">Nenhuma subcategoria vinculada ainda.</p>
+            ) : (
+              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                {editModalSubDrafts.map((sub, idx) => (
+                  <div key={sub.id} className="flex items-center gap-2">
+                    <input
+                      value={sub.name}
+                      onChange={(e) =>
+                        setEditModalSubDrafts((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
+                        )
+                      }
+                      className={`${inputCls} py-1.5 text-xs`}
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch(`/api/subcategories/${sub.id}`, { method: 'DELETE' });
+                        setEditModalSubDrafts((prev) => prev.filter((item) => item.id !== sub.id));
+                        void load();
+                      }}
+                      className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded cursor-pointer shrink-0"
+                      title="Excluir subcategoria"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="pt-1">
+              <input
+                value={editModalNewSub}
+                onChange={(e) => setEditModalNewSub(e.target.value)}
+                placeholder="Adicionar nova subcategoria ao salvar (opcional)..."
+                className={`${inputCls} py-1.5 text-xs`}
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setEditingCatId(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" disabled={savingCatEdit}>
+              {savingCatEdit ? 'Salvando...' : 'Salvar alterações'}
             </Button>
           </div>
         </form>

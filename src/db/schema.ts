@@ -379,6 +379,8 @@ export const transactions = pgTable(
     totalInstallments: integer('total_installments'),
     installmentGroupId: text('installment_group_id'),
     transferId: integer('transfer_id').references(() => transfers.id, { onDelete: 'cascade' }),
+    documentNumber: text('document_number'),
+    settlementSource: text('settlement_source'), // e.g. 'overdue_hub'
     notes: text('notes'),
     isDemoData: boolean('is_demo_data').notNull().default(false),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -391,7 +393,7 @@ export const transactions = pgTable(
   ]
 );
 
-// 17. Transaction Attachments (up to 10 per transaction, max 5MB each)
+// 17. Transaction Attachments (up to 10 per transaction, max 10MB each)
 export const transactionAttachments = pgTable(
   'transaction_attachments',
   {
@@ -409,6 +411,32 @@ export const transactionAttachments = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (t) => [index('tx_attachments_user_idx').on(t.userId), index('tx_attachments_tx_idx').on(t.transactionId)]
+);
+
+// 17b. Credit Card & Invoice Attachments (documents and card invoices, max 10MB each)
+export const creditCardAttachments = pgTable(
+  'credit_card_attachments',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    creditCardId: integer('credit_card_id')
+      .references(() => creditCards.id, { onDelete: 'cascade' })
+      .notNull(),
+    invoiceId: integer('invoice_id').references(() => creditCardInvoices.id, { onDelete: 'cascade' }),
+    attachmentCategory: text('attachment_category').notNull().default('document'), // 'document' | 'invoice'
+    fileName: text('file_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    fileDataBase64: text('file_data_base64').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [
+    index('cc_attachments_user_idx').on(t.userId),
+    index('cc_attachments_card_idx').on(t.creditCardId),
+    index('cc_attachments_invoice_idx').on(t.invoiceId),
+  ]
 );
 
 // 18. Accounts Payable
@@ -609,6 +637,8 @@ export const financialSettings = pgTable('financial_settings', {
   notifyDaysBefore: text('notify_days_before').notNull().default('[0,1,3,7]'),
   browserNotifications: boolean('browser_notifications').notNull().default(false),
   autoCloseInvoices: boolean('auto_close_invoices').notNull().default(true),
+  payablesCurrentMonthOnly: boolean('payables_current_month_only').notNull().default(true),
+  receivablesCurrentMonthOnly: boolean('receivables_current_month_only').notNull().default(true),
   defaultCurrency: text('default_currency').notNull().default('BRL'),
   fiscalStartDay: integer('fiscal_start_day').notNull().default(1),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -642,3 +672,38 @@ export const auditLogs = pgTable(
   },
   (t) => [index('audit_logs_user_idx').on(t.userId)]
 );
+
+// 30. Transaction Fill Rules (Auto-fill rules for new income/expense entries)
+export const transactionFillRules = pgTable(
+  'transaction_fill_rules',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    transactionType: text('transaction_type').notNull().default('expense'), // 'income' | 'expense' | 'both'
+    matchMode: text('match_mode').notNull().default('contains'), // 'contains' | 'exact' | 'starts_with'
+    matchText: text('match_text').notNull().default(''),
+    normalizedMatchText: text('normalized_match_text').notNull().default(''),
+    matchContactId: integer('match_contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+    fillDescription: text('fill_description'),
+    amountCents: bigint('amount_cents', { mode: 'number' }),
+    accountId: integer('account_id').references(() => accounts.id, { onDelete: 'set null' }),
+    categoryId: integer('category_id').references(() => categories.id, { onDelete: 'set null' }),
+    subcategoryId: integer('subcategory_id').references(() => subcategories.id, { onDelete: 'set null' }),
+    costCenterId: integer('cost_center_id').references(() => costCenters.id, { onDelete: 'set null' }),
+    contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+    paymentMethodId: integer('payment_method_id').references(() => paymentMethods.id, { onDelete: 'set null' }),
+    isSettled: boolean('is_settled'),
+    recurrenceType: text('recurrence_type'),
+    notes: text('notes'),
+    isActive: boolean('is_active').notNull().default(true),
+    usageCount: integer('usage_count').notNull().default(0),
+    lastUsedAt: timestamp('last_used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (t) => [index('tx_fill_rules_user_idx').on(t.userId)]
+);
+

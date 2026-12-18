@@ -25,7 +25,7 @@ const SECTIONS = [
     id: 'lancamentos',
     title: '4. Lançamentos e Anexos',
     content:
-      'Use o botão flutuante "+" no canto inferior direito para lançar receitas, despesas, transferências ou compras no cartão. Você pode configurar recorrências (semanal, mensal, anual), parcelamentos e anexar até 10 documentos por lançamento (PDF, imagens, XML, Excel, OFX, até 5 MB por arquivo).',
+      'Use o botão flutuante "+" no canto inferior direito para lançar receitas, despesas, transferências ou compras no cartão. Você pode configurar recorrências (semanal, mensal, anual), parcelamentos e anexar até 10 documentos por lançamento (PDF, imagens, XML, Excel, OFX, até 10 MB por arquivo).',
   },
   {
     id: 'contas',
